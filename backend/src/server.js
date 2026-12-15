@@ -10,6 +10,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 const app = createApp({
   dataFile: process.env.DATA_FILE || undefined,
   publicBaseUrl: process.env.PUBLIC_BASE_URL || undefined,
+  linkDeleteToken: process.env.LINK_DELETE_TOKEN,
 });
 
 const server = app.listen(port, host, (error) => {

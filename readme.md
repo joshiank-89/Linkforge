@@ -28,6 +28,7 @@ Open [http://127.0.0.1:3001](http://127.0.0.1:3001). Express serves the built ap
 | `PORT` | HTTP port for Express. | `3001` |
 | `PUBLIC_BASE_URL` | Public origin used to construct short links, such as `https://go.example.com`. Set this to the externally visible origin when deploying behind a reverse proxy. | Origin of the API request |
 | `DATA_FILE` | Path to the JSON link store. Use an absolute path on a persistent volume for deployment. Relative paths resolve from the backend process's working directory. | `backend/data/links.json` |
+| `LINK_DELETE_TOKEN` | Operator token that enables link deletion. Use a long, randomly generated token without whitespace. | Deletion disabled |
 
 Use one Express process per data file. This project stores link mappings in a local JSON file and serializes writes within that process. Keep the public origin stable so previously shared links continue to reach the application.
 
@@ -38,6 +39,7 @@ All paths are relative to the Express origin.
 | Method and path | Behavior |
 | --- | --- |
 | `POST /api/links` | Accepts JSON with a required `url` and an optional `alias`. Returns `201 Created` with `code`, `url`, and `shortUrl`. |
+| `DELETE /api/links/:code` | Deletes the saved link and returns `204 No Content`. Requires the configured operator token. |
 | `GET /:code` | Returns a `302 Found` redirect to the saved destination. An unknown code returns `404 Not Found`. |
 | `GET /api/health` | Returns `200 OK` with `{"status":"ok"}`. |
 
@@ -61,6 +63,14 @@ The response includes the short link at the default server address.
   "shortUrl": "http://127.0.0.1:3001/start-here"
 }
 ```
+
+To delete a link, start Express with `LINK_DELETE_TOKEN` set and send the same token in the `Authorization` header.
+
+```sh
+curl -i -X DELETE -H "Authorization: Bearer ${LINK_DELETE_TOKEN}" http://127.0.0.1:3001/api/links/start-here
+```
+
+Deletion returns `401 Unauthorized` for a missing or incorrect token, `400 Bad Request` for an invalid code, and `404 Not Found` for an unknown link or when deletion is disabled.
 
 ## Verification
 

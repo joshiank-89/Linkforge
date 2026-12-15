@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createLinkStore } from './link-store.js';
+import { createDeleteLinkRouter } from './routes/delete-link.js';
 import { isAllowedCode, parseHttpUrl, parseOrigin } from './validation.js';
 
 const defaultDataFile = fileURLToPath(new URL('../data/links.json', import.meta.url));
@@ -10,6 +11,7 @@ export function createApp({
   dataFile = defaultDataFile,
   publicBaseUrl,
   frontendDir = defaultFrontendDir,
+  linkDeleteToken,
 } = {}) {
   const app = express();
   const links = createLinkStore(dataFile);
@@ -50,6 +52,10 @@ export function createApp({
 
     return res.status(201).json({ code, url: destination, shortUrl: `${origin}/${code}` });
   });
+
+  if (linkDeleteToken) {
+    app.use('/api/links', createDeleteLinkRouter(links, linkDeleteToken));
+  }
 
   app.use('/api', (req, res) => {
     res.status(404).json({ error: 'API route not found.' });

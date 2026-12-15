@@ -68,15 +68,19 @@ export function createLinkStore(filePath) {
   const dataFile = resolve(filePath);
   let pendingWrite = Promise.resolve();
 
+  function queueWrite(updateLinks) {
+    const write = pendingWrite.then(async () => updateLinks(await readLinks(dataFile)));
+    pendingWrite = write.catch(() => {});
+    return write;
+  }
+
   return {
     async find(code) {
       return (await readLinks(dataFile)).get(code);
     },
 
     create(url, alias) {
-      const write = pendingWrite.then(async () => {
-        const links = await readLinks(dataFile);
-
+      return queueWrite(async (links) => {
         if (alias !== undefined && links.has(alias)) {
           return null;
         }
@@ -92,9 +96,17 @@ export function createLinkStore(filePath) {
         await writeLinks(dataFile, links);
         return code;
       });
+    },
 
-      pendingWrite = write.catch(() => {});
-      return write;
+    remove(code) {
+      return queueWrite(async (links) => {
+        if (!links.delete(code)) {
+          return false;
+        }
+
+        await writeLinks(dataFile, links);
+        return true;
+      });
     },
   };
 }
