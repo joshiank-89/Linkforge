@@ -30,6 +30,8 @@ Open [http://127.0.0.1:3001](http://127.0.0.1:3001). Express serves the built ap
 | `DATA_FILE` | Path to the JSON link store. Use an absolute path on a persistent volume for deployment. Relative paths resolve from the backend process's working directory. | `backend/data/links.json` |
 | `LINK_DELETE_TOKEN` | Operator token that enables link deletion. Use a long, randomly generated token without whitespace. | Deletion disabled |
 
+With `LINK_DELETE_TOKEN` configured, choose **Delete** next to a short link, enter the operator token, and confirm. The short link stops redirecting and disappears from Recent links in that browser.
+
 Use one Express process per data file. This project stores link mappings in a local JSON file and serializes writes within that process. Keep the public origin stable so previously shared links continue to reach the application.
 
 ## API

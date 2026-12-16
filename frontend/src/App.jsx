@@ -75,6 +75,22 @@ function ShortLink({ href }) {
   );
 }
 
+function LinkActions({ link, onDelete }) {
+  return (
+    <div className="link-actions">
+      <CopyButton value={link.shortUrl} />
+      <button
+        className="delete-button"
+        type="button"
+        aria-label={`Delete ${link.shortUrl}`}
+        onClick={() => onDelete(link)}
+      >
+        Delete
+      </button>
+    </div>
+  );
+}
+
 function LinkIllustration() {
   return (
     <div className="illustration" aria-hidden="true">
@@ -100,12 +116,26 @@ export default function App() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deletePending, setDeletePending] = useState(false);
+  const [deleteStatus, setDeleteStatus] = useState('');
   const destinationInput = useRef();
   const aliasInput = useRef();
+  const deleteDialog = useRef();
+  const tokenInput = useRef();
+  const historyTitle = useRef();
 
   useEffect(() => {
     if (showAlias) aliasInput.current?.focus();
   }, [showAlias]);
+
+  useEffect(() => {
+    if (deleteTarget) {
+      deleteDialog.current.showModal();
+      tokenInput.current.focus();
+    }
+  }, [deleteTarget]);
 
   useEffect(() => {
     try {
@@ -163,6 +193,55 @@ export default function App() {
       setError('Couldn’t reach Linkforge. Try again.');
     } finally {
       setPending(false);
+    }
+  }
+
+  function openDeleteDialog(link) {
+    setDeleteError('');
+    setDeleteStatus('');
+    setDeleteTarget(link);
+  }
+
+  async function deleteLink(event) {
+    event.preventDefault();
+    if (deletePending || !deleteTarget) return;
+
+    const token = tokenInput.current.value.trim();
+    if (!/^[\x21-\x7e\xa0-\xff]+$/.test(token) || /\s/.test(token)) {
+      setDeleteError('Enter a valid deletion token without spaces.');
+      tokenInput.current.focus();
+      return;
+    }
+
+    setDeleteError('');
+    setDeletePending(true);
+
+    try {
+      const { code, shortUrl } = deleteTarget;
+      const response = await fetch(`/api/links/${encodeURIComponent(code)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = response.status === 204 ? null : await response.json().catch(() => null);
+      const alreadyDeleted = response.status === 404 && data?.error === 'Short link not found.';
+
+      if (response.status !== 204 && !alreadyDeleted) {
+        const message = typeof data?.error === 'string' ? data.error : 'Couldn’t delete the short link. Try again.';
+        setDeleteError(response.status === 404
+          ? 'Link deletion is unavailable on this server.'
+          : message);
+        return;
+      }
+
+      setLinks((previous) => previous.filter((link) => link !== deleteTarget));
+      setResult((previous) => previous === deleteTarget ? null : previous);
+      setDeleteStatus(alreadyDeleted ? `${shortUrl} was already deleted.` : `${shortUrl} was deleted.`);
+      deleteDialog.current.close();
+      historyTitle.current.focus();
+    } catch {
+      setDeleteError('Couldn’t reach Linkforge. Try again.');
+    } finally {
+      setDeletePending(false);
     }
   }
 
@@ -261,16 +340,17 @@ export default function App() {
                 <span className="result-label">Your short link</span>
                 <ShortLink href={result.shortUrl} />
               </div>
-              <CopyButton value={result.shortUrl} />
+              <LinkActions link={result} onDelete={openDeleteDialog} />
             </div>
           )}
         </section>
 
         <section className="history" id="recent-links" aria-labelledby="history-title">
           <div className="history-heading">
-            <h2 id="history-title">Recent links</h2>
+            <h2 id="history-title" ref={historyTitle} tabIndex={-1}>Recent links</h2>
             <p>Saved in this browser</p>
           </div>
+          <div className="sr-only" role="status">{deleteStatus}</div>
           {links.length > 0 ? (
             <ul className="history-list">
               {links.map((link) => (
@@ -280,7 +360,7 @@ export default function App() {
                     <ShortLink href={link.shortUrl} />
                     <span className="destination" title={link.url}>{link.url}</span>
                   </div>
-                  <CopyButton value={link.shortUrl} />
+                  <LinkActions link={link} onDelete={openDeleteDialog} />
                 </li>
               ))}
             </ul>
@@ -291,6 +371,38 @@ export default function App() {
             </div>
           )}
         </section>
+
+        <dialog
+          className="delete-dialog"
+          ref={deleteDialog}
+          aria-labelledby="delete-title"
+          aria-describedby="delete-description"
+          onCancel={(event) => {
+            if (deletePending) event.preventDefault();
+          }}
+          onClose={() => {
+            tokenInput.current.value = '';
+            setDeleteTarget(null);
+          }}
+        >
+          <form onSubmit={deleteLink} aria-busy={deletePending}>
+            <h2 id="delete-title">Delete short link?</h2>
+            <p className="delete-dialog-description" id="delete-description">
+              <strong>{deleteTarget?.shortUrl}</strong> will stop redirecting. This can’t be undone.
+            </p>
+            <label className="field-label" htmlFor="delete-token">Deletion token</label>
+            <input id="delete-token" ref={tokenInput} type="password" autoComplete="off" required readOnly={deletePending} />
+            {deleteError && <p className="form-error" role="alert">{deleteError}</p>}
+            <div className="delete-dialog-actions">
+              <button className="copy-button" type="button" disabled={deletePending} onClick={() => deleteDialog.current.close()}>
+                Cancel
+              </button>
+              <button className="delete-button" type="submit" disabled={deletePending}>
+                {deletePending ? 'Deleting…' : 'Delete link'}
+              </button>
+            </div>
+          </form>
+        </dialog>
       </main>
     </>
   );
