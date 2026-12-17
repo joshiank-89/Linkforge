@@ -1,0 +1,10 @@
+.env
+.env.*
+.agents/
+.aws/
+.codex/
+.npm-cache/
+.vercel/
+backend/data/
+frontend/dist/
+public/

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "frontend/dist",
+  "routes": [
+    {
+      "src": "^/(api(?:/.*)?|[A-Za-z0-9_-]{3,32}/?)$",
+      "dest": "/api/dispatch",
+      "transforms": [
+        { "type": "request.path", "op": "set", "args": "/$1" }
+      ]
+    }
+  ]
+}

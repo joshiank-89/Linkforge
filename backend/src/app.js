@@ -1,20 +1,18 @@
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { createLinkStore } from './link-store.js';
-import { createDeleteLinkRouter } from './routes/delete-link.js';
+import { createDeleteLinkRouter, hashDeletionToken } from './routes/delete-link.js';
 import { isAllowedCode, parseHttpUrl, parseOrigin } from './validation.js';
 
-const defaultDataFile = fileURLToPath(new URL('../data/links.json', import.meta.url));
 const defaultFrontendDir = fileURLToPath(new URL('../../frontend/dist/', import.meta.url));
 
 export function createApp({
-  dataFile = defaultDataFile,
+  links,
   publicBaseUrl,
   frontendDir = defaultFrontendDir,
   linkDeleteToken,
 } = {}) {
   const app = express();
-  const links = createLinkStore(dataFile);
   const publicOrigin = publicBaseUrl === undefined ? undefined : parseOrigin(publicBaseUrl);
 
   if (publicOrigin === null) {
@@ -45,17 +43,17 @@ export function createApp({
     }
 
     const destination = url.href;
-    const code = await links.create(destination, alias);
+    const deletionToken = randomBytes(32).toString('base64url');
+    const code = await links.create(destination, alias, hashDeletionToken(deletionToken).toString('hex'));
     if (code === null) {
       return res.status(409).json({ error: 'That alias is already in use.' });
     }
 
-    return res.status(201).json({ code, url: destination, shortUrl: `${origin}/${code}` });
+    return res.set({ 'Link-Deletion-Token': deletionToken, 'Cache-Control': 'no-store' })
+      .status(201).json({ code, url: destination, shortUrl: `${origin}/${code}` });
   });
 
-  if (linkDeleteToken) {
-    app.use('/api/links', createDeleteLinkRouter(links, linkDeleteToken));
-  }
+  app.use('/api/links', createDeleteLinkRouter(links, linkDeleteToken));
 
   app.use('/api', (req, res) => {
     res.status(404).json({ error: 'API route not found.' });

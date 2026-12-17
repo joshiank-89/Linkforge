@@ -1,112 +1,45 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
-import { isAllowedCode, parseHttpUrl } from './validation.js';
+import { randomBytes } from 'node:crypto';
+import { isAllowedCode } from './validation.js';
 
-async function readLinks(dataFile) {
-  let contents;
-
-  try {
-    contents = await readFile(dataFile, 'utf8');
-  } catch (error) {
-    if (error.code === 'ENOENT') {
-      return new Map();
-    }
-    throw error;
-  }
-
-  let entries;
-
-  try {
-    const data = JSON.parse(contents);
-    if (data && typeof data === 'object' && !Array.isArray(data)) {
-      entries = Object.entries(data);
-    }
-  } catch {
-    throw new Error('The link data file contains invalid JSON.');
-  }
-
-  if (!entries) {
-    throw new Error('The link data file contains invalid link records.');
-  }
-
-  const links = new Map();
-  for (const [code, value] of entries) {
-    const url = parseHttpUrl(value);
-    if (!isAllowedCode(code) || !url) {
-      throw new Error('The link data file contains invalid link records.');
-    }
-
-    links.set(code, url.href);
-  }
-
-  return links;
-}
-
-async function writeLinks(dataFile, links) {
-  const directory = dirname(dataFile);
-  const temporaryFile = join(directory, `.${basename(dataFile)}.${randomUUID()}.tmp`);
-
-  await mkdir(directory, { recursive: true });
-  const file = await open(temporaryFile, 'wx', 0o600);
-
-  try {
-    try {
-      await file.writeFile(`${JSON.stringify(Object.fromEntries(links), null, 2)}\n`, 'utf8');
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    await rename(temporaryFile, dataFile);
-  } catch (error) {
-    await unlink(temporaryFile).catch(() => {});
-    throw error;
-  }
-}
-
-export function createLinkStore(filePath) {
-  const dataFile = resolve(filePath);
-  let pendingWrite = Promise.resolve();
-
-  function queueWrite(updateLinks) {
-    const write = pendingWrite.then(async () => updateLinks(await readLinks(dataFile)));
-    pendingWrite = write.catch(() => {});
-    return write;
+export function createLinkStore(database) {
+  async function insert(code, url, deletionTokenHash) {
+    const { rows } = await database.query(
+      `INSERT INTO public.links (code, url, deletion_token_hash) VALUES ($1, $2, $3)
+       ON CONFLICT (code) DO NOTHING RETURNING code`,
+      [code, url, deletionTokenHash],
+    );
+    return rows[0]?.code ?? null;
   }
 
   return {
     async find(code) {
-      return (await readLinks(dataFile)).get(code);
+      const { rows } = await database.query('SELECT url FROM public.links WHERE code = $1', [code]);
+      return rows[0]?.url;
     },
 
-    create(url, alias) {
-      return queueWrite(async (links) => {
-        if (alias !== undefined && links.has(alias)) {
-          return null;
-        }
+    async create(url, alias, deletionTokenHash = null) {
+      if (alias !== undefined) {
+        return insert(alias, url, deletionTokenHash);
+      }
 
-        let code = alias;
-        if (code === undefined) {
-          do {
-            code = randomBytes(6).toString('base64url');
-          } while (!isAllowedCode(code) || links.has(code));
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const code = randomBytes(6).toString('base64url');
+        if (isAllowedCode(code) && await insert(code, url, deletionTokenHash)) {
+          return code;
         }
+      }
 
-        links.set(code, url);
-        await writeLinks(dataFile, links);
-        return code;
-      });
+      throw new Error('Could not generate an available short link code.');
     },
 
-    remove(code) {
-      return queueWrite(async (links) => {
-        if (!links.delete(code)) {
-          return false;
-        }
-
-        await writeLinks(dataFile, links);
-        return true;
-      });
+    async remove(code, deletionTokenHash) {
+      const { rows } = await database.query(
+        `DELETE FROM public.links
+         WHERE code = $1 AND ($2::text IS NULL OR deletion_token_hash = $2)
+         RETURNING code`,
+        [code, deletionTokenHash],
+      );
+      return rows.length > 0;
     },
   };
 }

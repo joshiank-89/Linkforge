@@ -1,5 +1,6 @@
 node_modules/
 frontend/dist/
+/.vercel/
 backend/data/
 .npm-cache/
 .env

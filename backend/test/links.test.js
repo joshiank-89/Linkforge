@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, before, beforeEach, test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
 import { createApp } from '../src/app.js';
+import { applyMigrations } from '../src/database.js';
+import { importLinks, readLegacyLinks } from '../src/legacy-links.js';
+import { createLinkStore } from '../src/link-store.js';
+
+const database = new PGlite();
+before(() => applyMigrations(database));
+beforeEach(() => database.exec('TRUNCATE public.links'));
+after(() => database.close());
 
 async function makeTestDirectory(t) {
   const directory = await mkdtemp(join(tmpdir(), 'linkforge-test-'));
@@ -12,8 +22,8 @@ async function makeTestDirectory(t) {
   return directory;
 }
 
-async function startApp(t, options) {
-  const app = createApp({ frontendDir: null, ...options });
+async function setup(t, options = {}) {
+  const app = createApp({ links: createLinkStore(database), frontendDir: null, ...options });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
 
@@ -27,13 +37,6 @@ async function startApp(t, options) {
 
   t.after(close);
   return { origin: `http://127.0.0.1:${server.address().port}`, close };
-}
-
-async function setup(t, options = {}) {
-  const directory = await makeTestDirectory(t);
-  const dataFile = join(directory, 'links.json');
-  const server = await startApp(t, { dataFile, ...options });
-  return { ...server, dataFile };
 }
 
 function createLink(origin, body) {
@@ -173,7 +176,7 @@ test('resolves concurrent claims for an alias without changing its destination',
 });
 
 test('persists concurrent generated links across app restarts', async (t) => {
-  const { origin, dataFile, close } = await setup(t);
+  const { origin, close } = await setup(t);
   const urls = Array.from({ length: 10 }, (_, index) => `https://example.com/page/${index}`);
   const links = await Promise.all(urls.map(async (url) => {
     const response = await createLink(origin, { url });
@@ -185,7 +188,7 @@ test('persists concurrent generated links across app restarts', async (t) => {
   assert.equal(new Set(links.map((link) => link.code)).size, links.length);
   await close();
 
-  const restarted = await startApp(t, { dataFile });
+  const restarted = await setup(t);
   for (const link of links) {
     const redirect = await getLink(restarted.origin, link.code);
     assert.equal(redirect.status, 302);
@@ -193,13 +196,32 @@ test('persists concurrent generated links across app restarts', async (t) => {
   }
 });
 
-test('disables link deletion when no operator token is configured', async (t) => {
-  const { origin } = await setup(t);
-  const created = await createLink(origin, { url: 'https://example.com/keep', alias: 'keep-me' });
+test('lets a creator delete their own link after restart without an operator token', async (t) => {
+  const { origin, close } = await setup(t);
+  const code = 'delete-me';
+  const created = await createLink(origin, { url: 'https://example.com/delete', alias: code });
+  const token = created.headers.get('Link-Deletion-Token');
   assert.equal(created.status, 201);
+  assert.match(token, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(created.headers.get('Cache-Control'), 'no-store');
 
-  await assertError(await deleteLink(origin, 'keep-me', 'some-token'), 404);
+  const { rows } = await database.query('SELECT deletion_token_hash FROM public.links WHERE code = $1', [code]);
+  assert.equal(rows[0].deletion_token_hash, createHash('sha256').update(token).digest('hex'));
+
+  const other = await createLink(origin, { url: 'https://example.com/keep', alias: 'keep-me' });
+  assert.equal(other.status, 201);
+  await assertError(await deleteLink(origin, 'keep-me', token), 401);
   assert.equal((await getLink(origin, 'keep-me')).status, 302);
+
+  await close();
+  const restarted = await setup(t);
+  assert.equal((await deleteLink(restarted.origin, code, token)).status, 204);
+  await assertError(await getLink(restarted.origin, code), 404);
+
+  const reused = await createLink(restarted.origin, { url: 'https://example.com/new', alias: code });
+  assert.equal(reused.status, 201);
+  await assertError(await deleteLink(restarted.origin, code, token), 401);
+  assert.equal((await getLink(restarted.origin, code)).status, 302);
 });
 
 test('requires a valid deletion token and validates the short code', async (t) => {
@@ -219,13 +241,12 @@ test('requires a valid deletion token and validates the short code', async (t) =
 
 test('persistently deletes one saved link while preserving concurrent creations', async (t) => {
   const linkDeleteToken = 'test-operator-token';
-  const { origin, dataFile, close } = await setup(t, { linkDeleteToken });
+  const { origin, close } = await setup(t, { linkDeleteToken });
   const retainedUrl = 'https://example.com/keep';
   const newUrl = 'https://example.com/new';
-  await writeFile(dataFile, JSON.stringify({
-    'remove-me': 'https://example.com/remove',
-    'keep-me': retainedUrl,
-  }), 'utf8');
+  const links = createLinkStore(database);
+  await links.create('https://example.com/remove', 'remove-me');
+  await links.create(retainedUrl, 'keep-me');
 
   const [first, second, created] = await Promise.all([
     deleteLink(origin, 'remove-me', linkDeleteToken),
@@ -240,7 +261,7 @@ test('persistently deletes one saved link while preserving concurrent creations'
   await assertError(await getLink(origin, 'remove-me'), 404);
   await close();
 
-  const restarted = await startApp(t, { dataFile });
+  const restarted = await setup(t);
   await assertError(await getLink(restarted.origin, 'remove-me'), 404);
   for (const [code, url] of [['keep-me', retainedUrl], ['new-link', newUrl]]) {
     const redirect = await getLink(restarted.origin, code);
@@ -249,26 +270,43 @@ test('persistently deletes one saved link while preserving concurrent creations'
   }
 });
 
-test('preserves a malformed data file when creating a link fails', async (t) => {
-  const { origin, dataFile } = await setup(t);
+test('rejects malformed legacy JSON without changing the source file', async (t) => {
+  const directory = await makeTestDirectory(t);
+  const dataFile = join(directory, 'links.json');
   const brokenJson = '{"saved-link":';
   await writeFile(dataFile, brokenJson, 'utf8');
-  t.mock.method(console, 'error', () => {});
 
-  const response = await createLink(origin, { url: 'https://example.com/new' });
-
-  await assertError(response, 500);
+  await assert.rejects(readLegacyLinks(dataFile), /invalid JSON/);
   assert.equal(await readFile(dataFile, 'utf8'), brokenJson);
+});
+
+test('imports legacy links once and rolls back an import with a conflicting code', async (t) => {
+  const { origin } = await setup(t);
+  const directory = await makeTestDirectory(t);
+  const dataFile = join(directory, 'links.json');
+  await writeFile(dataFile, '{"Legacy_Alias":"https://example.com/old"}', 'utf8');
+
+  const legacyLinks = await readLegacyLinks(dataFile);
+  assert.equal(await importLinks(database, legacyLinks), 1);
+  assert.equal(await importLinks(database, legacyLinks), 0);
+
+  await assert.rejects(importLinks(database, [
+    { code: 'new-alias', url: 'https://example.com/new' },
+    { code: 'Legacy_Alias', url: 'https://example.com/conflict' },
+  ]), /Import rolled back/);
+  await assertError(await getLink(origin, 'new-alias'), 404);
+  const redirect = await getLink(origin, 'Legacy_Alias');
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.get('Location'), 'https://example.com/old');
 });
 
 test('serves the built frontend alongside the API and short links', async (t) => {
   const directory = await makeTestDirectory(t);
   const frontendDir = join(directory, 'dist');
-  const dataFile = join(directory, 'links.json');
   await mkdir(join(frontendDir, 'assets'), { recursive: true });
   await writeFile(join(frontendDir, 'index.html'), '<h1>Linkforge</h1>');
   await writeFile(join(frontendDir, 'assets', 'app.css'), 'body { color: navy; }');
-  const { origin } = await startApp(t, { dataFile, frontendDir });
+  const { origin } = await setup(t, { frontendDir });
 
   const index = await fetch(origin);
   assert.equal(index.status, 200);
